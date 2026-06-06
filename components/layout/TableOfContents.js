@@ -1,7 +1,8 @@
 import { Box, Typography, List, ListItem, ListItemButton, ListItemText } from '@mui/material';
 import { useEffect, useState } from 'react';
+import { HEADER_HEIGHT } from './Header';
 
-const TOC_WIDTH = 240;
+const TOC_WIDTH = 248;
 
 export default function TableOfContents({ headings = [] }) {
   const [activeId, setActiveId] = useState('');
@@ -18,24 +19,20 @@ export default function TableOfContents({ headings = [] }) {
         });
       },
       {
-        rootMargin: '-80px 0px -80% 0px',
+        rootMargin: '-88px 0px -80% 0px',
         threshold: 0,
       }
     );
 
     headings.forEach(({ id }) => {
-      const element = document.getElementById(id);
-      if (element) {
-        observer.observe(element);
-      }
+      const el = document.getElementById(id);
+      if (el) observer.observe(el);
     });
 
     return () => observer.disconnect();
   }, [headings]);
 
-  if (headings.length === 0) {
-    return null;
-  }
+  if (headings.length === 0) return null;
 
   return (
     <Box
@@ -44,57 +41,82 @@ export default function TableOfContents({ headings = [] }) {
         display: { xs: 'none', lg: 'block' },
         position: 'fixed',
         right: 0,
-        top: '64px',
+        top: `${HEADER_HEIGHT}px`,
         width: TOC_WIDTH,
-        height: 'calc(100vh - 64px)',
+        height: `calc(100vh - ${HEADER_HEIGHT}px)`,
         overflowY: 'auto',
-        borderLeft: 1,
-        borderColor: 'divider',
-        bgcolor: 'background.paper',
-        py: 3,
-        px: 2,
+        py: 4,
+        px: 2.5,
+        backgroundColor: 'transparent',
       }}
     >
       <Typography
-        variant="overline"
         sx={{
+          fontSize: '0.75rem',
           fontWeight: 600,
           color: 'text.secondary',
-          fontSize: '0.75rem',
-          letterSpacing: '0.1em',
+          letterSpacing: '0.02em',
+          mb: 1.5,
+          px: 1.25,
         }}
       >
         On this page
       </Typography>
-      <List dense sx={{ mt: 1 }}>
-        {headings.map((heading) => (
-          <ListItem key={heading.id} disablePadding>
-            <ListItemButton
-              component="a"
-              href={`#${heading.id}`}
-              sx={{
-                pl: heading.level === 3 ? 2 : 0,
-                py: 0.25,
-                borderLeft: 2,
-                borderColor: activeId === heading.id ? 'primary.main' : 'transparent',
-                '&:hover': {
-                  bgcolor: 'transparent',
-                },
-              }}
-            >
-              <ListItemText
-                primary={heading.text}
-                primaryTypographyProps={{
-                  variant: 'body2',
-                  fontSize: '0.8rem',
-                  color: activeId === heading.id ? 'primary.main' : 'text.secondary',
-                  fontWeight: activeId === heading.id ? 500 : 400,
-                  noWrap: true,
+      <List dense sx={{ p: 0 }}>
+        {headings.map((heading) => {
+          const isActive = activeId === heading.id;
+          return (
+            <ListItem key={heading.id} disablePadding>
+              <ListItemButton
+                component="a"
+                href={`#${heading.id}`}
+                disableRipple
+                sx={{
+                  pl: heading.level === 3 ? 3 : 1.75,
+                  pr: 1.25,
+                  py: 0.5,
+                  borderRadius: 1.5,
+                  position: 'relative',
+                  '&:hover': {
+                    backgroundColor: 'action.hover',
+                  },
+                  '&::before': {
+                    content: '""',
+                    position: 'absolute',
+                    left: heading.level === 3 ? 18 : 6,
+                    top: '50%',
+                    width: 4,
+                    height: 4,
+                    borderRadius: '50%',
+                    transform: 'translateY(-50%)',
+                    background: isActive
+                      ? 'linear-gradient(135deg, #2997ff 0%, #bf5af2 100%)'
+                      : 'transparent',
+                    boxShadow: isActive ? '0 0 6px rgba(41,151,255,0.6)' : 'none',
+                    transition: 'all 0.2s ease',
+                  },
                 }}
-              />
-            </ListItemButton>
-          </ListItem>
-        ))}
+              >
+                <ListItemText
+                  primary={heading.text}
+                  primaryTypographyProps={{
+                    sx: {
+                      fontSize: '0.8125rem',
+                      lineHeight: 1.5,
+                      color: isActive ? 'text.primary' : 'text.secondary',
+                      fontWeight: isActive ? 500 : 400,
+                      letterSpacing: '-0.002em',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      transition: 'color 0.15s ease',
+                    },
+                  }}
+                />
+              </ListItemButton>
+            </ListItem>
+          );
+        })}
       </List>
     </Box>
   );

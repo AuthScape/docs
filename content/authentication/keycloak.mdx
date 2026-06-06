@@ -1,0 +1,465 @@
+---
+title: Keycloak Setup
+description: Step-by-step guide to enabling Keycloak in AuthScape — exactly what to click, what to copy, and what changes when you turn each switch on.
+---
+
+> **Two ways to use Keycloak — make sure you're on the right page.** This page covers Keycloak as a **federated login option** (a "Sign in with Keycloak" button) and/or an **admin-managed provider**, while **OpenIddict keeps issuing your tokens**. If instead you want **Keycloak to issue and validate your API tokens** (selected at runtime via `Authentication:Provider`), see [Selecting & Running a Provider](/docs/authentication/provider-setup).
+
+This is the operational guide for adding Keycloak to an AuthScape deployment. By the end you'll have one or both of:
+
+- A **"Sign in with Keycloak"** button on the AuthScape login page, sending users through Keycloak to authenticate
+- A **provider dropdown** in the AuthScape admin portal that lets admins manage Keycloak users/clients alongside OpenIddict
+
+OpenIddict keeps running the whole time. Tokens are still issued by AuthScape. Razor login pages still work. Email/password still works. Adding Keycloak is **strictly additive** — nothing about your current deployment changes unless you turn one of these switches on.
+
+## What "enabling Keycloak" actually means
+
+There is no single "Keycloak mode." There are **two independent switches**, each with a clear effect.
+
+### Switch 1 — Federation (the login button)
+
+**Where it lives:** A row in the database table `ThirdPartyAuthentications`, with `ThirdPartyAuthenticationType = Keycloak (30)`.
+
+**What turning it on does:**
+- The AuthScape Razor login page (`/Identity/Account/Login`) renders an extra button: "Keycloak"
+- When a user clicks that button:
+  1. AuthScape redirects them to your Keycloak realm's `/protocol/openid-connect/auth` endpoint
+  2. Keycloak shows its own login UI; the user enters their Keycloak credentials (or clicks a Keycloak-side social/SAML button)
+  3. Keycloak redirects back to AuthScape's `/signin-keycloak` callback with claims
+  4. AuthScape's existing `ExternalLogin.cshtml.cs` handler creates an `AppUser` row (first time only) and signs the user in
+  5. **OpenIddict mints the AuthScape access token** — exactly as it would for an email/password user
+- A row in `AspNetUserLogins` ties that `AppUser` to the Keycloak `LoginProvider`. On subsequent logins, step 4 finds the existing row instead of creating a new one.
+
+**What it does NOT do:**
+- Doesn't replace the Razor login page
+- Doesn't stop email/password login
+- Doesn't make Keycloak issue your tokens
+- Doesn't change anything in the API project — the API still validates AuthScape-issued tokens via OpenIddict introspection
+
+**Off → On observable diff:**
+- Login page: gains a "Keycloak" button
+- Database: gains rows in `ThirdPartyAuthentications` and (after first login) `AspNetUserLogins`
+- Network: the IDP makes outbound HTTPS calls to Keycloak's `.well-known/openid-configuration` and `/token` endpoints during login flows
+
+### Switch 2 — Admin parity (the provider dropdown)
+
+**Where it lives:** The `AppSettings.Keycloak` block in the **API project's** `appsettings.json` (not the IDP — the API).
+
+**What turning it on does:**
+- The AuthScape API exposes a new controller, `KeycloakAdminController`, under `/api/keycloak-admin/...` (clients, users, scopes, health)
+- The API exposes `/api/auth-features` returning `{ keycloakAdminEnabled: true }`
+- The NextJS portal's Identity Server page (`/portal/identityserver/applications`) calls `/auth-features` on load, and when the response says Keycloak is enabled, the page renders an "Identity Provider" dropdown with two options: "OpenIddict (AuthScape)" and "Keycloak"
+- Selecting "Keycloak" calls `/api/keycloak-admin/clients` (or users, scopes); the data is fetched live from Keycloak's Admin REST API
+- Create / edit / delete operations performed in the portal while "Keycloak" is selected hit Keycloak's Admin REST API
+
+**What it does NOT do:**
+- Doesn't change the OpenIddict admin path. Selecting "OpenIddict" in the dropdown still calls today's `/api/identityServer/...` endpoints with no behavior change.
+- Doesn't sync data between OpenIddict and Keycloak. They are separate stores; the dropdown just changes which store the page shows.
+- Doesn't affect login flows in any way. This switch is purely about admin UX.
+- Doesn't require the Federation switch (Switch 1). They're independent.
+
+**Off → On observable diff:**
+- API: gains `/api/keycloak-admin/*` and `/api/auth-features` routes
+- Portal: the Identity Server page gains the dropdown
+- Network: when an admin selects "Keycloak," the API authenticates to Keycloak's `/realms/{realm}/protocol/openid-connect/token` (client_credentials), caches the token for ~60 seconds, then proxies admin operations
+
+### Switch combinations
+
+| Switch 1 (Federation) | Switch 2 (Admin Parity) | Result |
+|---|---|---|
+| OFF | OFF | Today's behavior. No code paths to Keycloak run. |
+| ON | OFF | Users can sign in via Keycloak. Admins manage Keycloak in Keycloak's own admin console (not in AuthScape's portal). |
+| OFF | ON | Login page is unchanged (no Keycloak button). Admins can manage Keycloak users/clients from AuthScape's portal. (Useful if you provision Keycloak users from AuthScape but they authenticate elsewhere.) |
+| ON | ON | Full integration. |
+
+These switches are stored in different places and read by different projects. You can flip them independently.
+
+## Architecture in one picture
+
+```
+                                        ┌─────────────────────┐
+                                        │  Keycloak           │
+   User                                  │  (your deployment)  │
+    │                                    │                     │
+    │ 1. visits /Identity/Account/Login  │  Realm: authscape   │
+    ▼                                    │  Clients:           │
+┌──────────────────────────────┐         │    authscape        │ ◄── Switch 1: federation
+│  AuthScape.IDP               │         │    authscape-admin  │ ◄── Switch 2: admin parity
+│                              │         └─────────────────────┘
+│  Razor login page            │            ▲              ▲
+│   • email/password           │            │              │
+│   • Sign in with Keycloak ───┼────────────┘ Switch 1     │
+│       (Switch 1 ON)          │   (browser-redirect OAuth)│
+│                              │                           │
+│  OpenIddict                  │                           │
+│   • issues every token       │                           │
+└──────────────────────────────┘                           │
+                                                           │
+┌──────────────────────────────┐                           │
+│  AuthScape API               │                           │
+│                              │                           │
+│  KeycloakAdminController ────┼───────────────────────────┘
+│   (Switch 2 ON)              │   (server-to-server REST,
+│  AuthFeaturesController      │    client-credentials grant)
+└──────────────────────────────┘
+        ▲
+        │ /api/keycloak-admin/*
+        │
+┌──────────────────────────────┐
+│  AuthScape NextJS portal     │
+│                              │
+│  Identity Server page        │
+│   [Provider: OpenIddict ▼]   │ ◄── populated from /api/auth-features
+└──────────────────────────────┘
+```
+
+## Prerequisites
+
+- AuthScape running locally or in a deployable environment
+- Docker (for the recommended Keycloak setup) OR an existing Keycloak instance you can administer
+- Admin access to the AuthScape portal (you need to be in the Admin role to use either the federation config UI or the admin parity dropdown)
+
+## Step 1 — Run Keycloak
+
+If you don't already have a Keycloak instance, the fastest way is Docker:
+
+```bash
+docker run -d \
+  --name authscape-keycloak \
+  -p 8443:8443 \
+  -e KEYCLOAK_ADMIN=admin \
+  -e KEYCLOAK_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:latest \
+  start-dev --https-port=8443 --hostname=localhost
+```
+
+Verify it's running:
+
+```bash
+curl -kf https://localhost:8443/realms/master/.well-known/openid-configuration
+```
+
+You should get a JSON document. Open the admin console at **https://localhost:8443/admin** and log in with `admin` / `admin` (the credentials you set above).
+
+> **Production note:** `start-dev` uses an embedded H2 database and disables some hardening. For real deployments, see Keycloak's [Configuring Keycloak for production](https://www.keycloak.org/server/configuration) — at minimum you'll want PostgreSQL, real TLS certs, and `start` instead of `start-dev`.
+
+## Step 2 — Create the realm
+
+A realm is Keycloak's tenant boundary. Everything below happens inside one realm.
+
+1. In the Keycloak admin console (https://localhost:8443/admin), click the realm dropdown in the top-left (it says "master")
+2. Click **Create realm**
+3. **Realm name:** `authscape`
+4. Click **Create**
+
+The dropdown should now show "authscape" as the active realm. **Stay in this realm for everything below.**
+
+## Step 3 — Decide which switches you want
+
+You can do either, both, or one now and the other later. Pick your path:
+
+- **Just want users to sign in via Keycloak?** → Do Step 4 only.
+- **Just want to manage Keycloak from AuthScape's portal?** → Do Step 5 only.
+- **Want both?** → Do Step 4, then Step 5.
+
+Each step is fully self-contained and does not depend on the other.
+
+## Step 4 — Enable federation (Switch 1)
+
+### 4.1. Create the federation client in Keycloak
+
+In the Keycloak admin console, with the `authscape` realm active:
+
+1. Left nav → **Clients** → **Create client**
+2. **General settings:**
+   - **Client type:** OpenID Connect
+   - **Client ID:** `authscape` (this is what AuthScape will identify as)
+   - **Name:** `AuthScape (Federation)` (display only)
+   - Click **Next**
+3. **Capability config:**
+   - **Client authentication:** ON (this makes it a confidential client with a secret)
+   - **Authorization:** OFF
+   - **Standard flow:** ON (this is the auth code flow we use)
+   - **Direct access grants:** OFF (we don't use ROPC)
+   - **Service accounts roles:** OFF (federation doesn't need this; admin parity does)
+   - Click **Next**
+4. **Login settings:**
+   - **Valid redirect URIs:** `https://YOUR_AUTHSCAPE_IDP_HOST/signin-keycloak`
+     - For local dev with the default IDP port: `https://localhost:44303/signin-keycloak`
+     - You can add multiple lines for staging/prod
+   - **Web origins:** `https://YOUR_AUTHSCAPE_IDP_HOST` (or `+` to allow all valid redirect URIs as origins)
+   - Click **Save**
+5. Now go to the **Credentials** tab on the client you just created
+6. **Copy the Client secret** — you'll paste this into AuthScape in a moment
+
+### 4.2. Add the federation row in AuthScape
+
+1. Sign in to AuthScape's IDP admin (you must be in the Admin role)
+2. Navigate to **Admin → Identity Server → SSO Providers** (`/Admin/IdentityServer/SSOProviders`)
+3. Find the **Keycloak** entry in the list and click **Configure**
+   - If you can't find it, navigate directly: `/Admin/IdentityServer/ConfigureSSOProvider?providerType=30`
+4. Fill in:
+   - **Realm Issuer URL:** `https://localhost:8443/realms/authscape`
+     - This is the full URL `.well-known/openid-configuration` is served from. Verify by hitting `https://localhost:8443/realms/authscape/.well-known/openid-configuration` in a browser — it must return JSON.
+   - **Client ID:** `authscape` (the value from 4.1 step 2)
+   - **Client Secret:** the secret you copied from 4.1 step 6
+   - **Scopes:** `openid,profile,email` (sensible default; `openid` is required)
+5. Toggle **Enable this provider** ON
+6. Click **Save**
+
+### 4.3. Restart AuthScape.IDP
+
+This step is mandatory. The federation handler is registered at startup in `ThirdPartyAuthService.AddThirdPartyAutentication()`. If the IDP project was already running when you saved the row, it doesn't see the new provider until restart.
+
+```bash
+# Local dev — stop the IDP and restart it
+# In Visual Studio: Stop debugging → F5
+# Or via dotnet:
+dotnet run --project AuthScape.IDP
+```
+
+### 4.4. Verify federation works
+
+1. Open the AuthScape login page (`/Identity/Account/Login`) in a private/incognito browser window
+2. **You should see a "Keycloak" button** in the social login row alongside any other configured providers
+3. Click it → you should land on Keycloak's login page (note the URL contains `/realms/authscape/protocol/openid-connect/auth`)
+4. Create a test user in Keycloak first if you haven't:
+   - Keycloak admin → **Users** → **Add user** → fill `Username`, `Email`, set `Email verified = ON` → **Create**
+   - Then **Credentials** tab → **Set password** → enter a password, **Temporary = OFF** → **Save**
+5. Log in with that test user
+6. You should be redirected back to AuthScape and signed in. The first-time sign-in may show an account-link page if AuthScape's `ExternalLogin` page is configured to confirm the email; subsequent logins skip that.
+7. Check the database:
+   ```sql
+   SELECT Id, Email, FirstName, LastName FROM AspNetUsers ORDER BY Id DESC;
+   SELECT * FROM AspNetUserLogins WHERE LoginProvider = 'Keycloak';
+   ```
+   You should see an `AppUser` row created with claims from Keycloak, and a row in `AspNetUserLogins` linking it.
+
+If something goes wrong, see the [Federation troubleshooting](#federation-troubleshooting) section below.
+
+## Step 5 — Enable admin parity (Switch 2)
+
+### 5.1. Create the service-account client in Keycloak
+
+This is a **separate** client from the federation one in Step 4. The federation client represents AuthScape-as-a-relying-party (browser flow); the admin client represents AuthScape-the-API calling Keycloak server-to-server.
+
+In the Keycloak admin console, `authscape` realm:
+
+1. **Clients** → **Create client**
+2. **General settings:**
+   - **Client type:** OpenID Connect
+   - **Client ID:** `authscape-admin`
+   - **Name:** `AuthScape (Admin)`
+   - **Next**
+3. **Capability config:**
+   - **Client authentication:** ON
+   - **Standard flow:** OFF (no browser flow)
+   - **Direct access grants:** OFF
+   - **Service accounts roles:** ON ← this is what makes it a "service account" client
+   - **Next**
+4. **Login settings:**
+   - Leave redirect URIs empty (no browser flow)
+   - **Save**
+5. **Credentials** tab → **Copy the Client secret**
+6. **Service accounts roles** tab (this tab only appears when "Service accounts roles" is ON):
+   - Click **Assign role**
+   - Filter dropdown → **Filter by clients**
+   - Search for **realm-management**
+   - Assign these roles (check each box):
+     - `manage-users` (required — create/update/delete users)
+     - `manage-clients` (required — create/update/delete clients)
+     - `view-users` (required — list users)
+     - `view-clients` (required — list clients)
+     - `manage-realm` (optional — only if you want client-scope CRUD to work)
+   - Click **Assign**
+
+### 5.2. Configure AuthScape API
+
+Edit the API project's `appsettings.json` (or `appsettings.Development.json` for local dev):
+
+```json
+{
+  "AppSettings": {
+    "Keycloak": {
+      "Enabled": true,
+      "AdminBaseUrl": "https://localhost:8443",
+      "Realm": "authscape",
+      "AdminClientId": "authscape-admin",
+      "AdminClientSecret": "PASTE_THE_SECRET_FROM_STEP_5_1_HERE"
+    }
+  }
+}
+```
+
+**Important:**
+- `AdminBaseUrl` is the Keycloak **server** URL, NOT the realm URL. No `/realms/...` suffix, no `/admin` suffix.
+- `Realm` is just the realm name string.
+- `AdminClientSecret` should not be committed to git in production. Use User Secrets locally:
+  ```bash
+  cd AuthScape.Core/API
+  dotnet user-secrets set "AppSettings:Keycloak:AdminClientSecret" "the-secret-value"
+  ```
+  Or environment variables / Key Vault / Secrets Manager in production.
+
+### 5.3. Restart the AuthScape API
+
+```bash
+# In Visual Studio: Stop → F5
+# Or via dotnet:
+dotnet run --project AuthScape.Core/API
+```
+
+### 5.4. Verify admin parity works
+
+**Test 1 — Health endpoint** (server-side, no UI needed):
+
+Get an AuthScape access token (via your normal login flow), then:
+
+```bash
+curl -k -H "Authorization: Bearer YOUR_AUTHSCAPE_TOKEN" \
+  https://localhost:44313/api/keycloak-admin/health
+```
+
+Expected response:
+
+```json
+{ "status": 1, "detail": null }
+```
+
+`status: 1` means **Ok**. Other values:
+
+| `status` | Name | Meaning | Fix |
+|---|---|---|---|
+| 0 | Disabled | `AppSettings.Keycloak.Enabled` is false | Set it to true and restart |
+| 1 | Ok | Working | — |
+| 2 | Unreachable | Network failure or Keycloak down | Check `AdminBaseUrl`; verify Keycloak responds at `https://localhost:8443/health/ready` |
+| 3 | Unauthorized | Admin client credentials rejected | Verify `AdminClientId` / `AdminClientSecret` match Keycloak; verify the service-account roles in 5.1 step 6 |
+| 4 | Misconfigured | `Enabled = true` but missing required settings | Check all four required `AppSettings.Keycloak.*` values are set |
+
+**Test 2 — Auth features endpoint:**
+
+```bash
+curl -k -H "Authorization: Bearer YOUR_AUTHSCAPE_TOKEN" \
+  https://localhost:44313/api/auth-features
+```
+
+Should return `{ "openIddictEnabled": true, "keycloakAdminEnabled": true, "keycloakRealm": "authscape" }`.
+
+If `keycloakAdminEnabled` is `false` here, the portal won't render the dropdown — recheck appsettings and restart.
+
+**Test 3 — Portal dropdown:**
+
+1. Open the AuthScape NextJS portal as an Admin
+2. Navigate to **Identity Server → Applications**
+3. **You should see an "Identity Provider" dropdown** at the top of the page with two options: "OpenIddict (AuthScape)" and "Keycloak"
+4. Select **Keycloak**
+5. The page should reload showing Keycloak's clients (you'll see at least the two you created: `authscape` and `authscape-admin`, plus Keycloak's built-in clients like `account`, `realm-management`, etc.)
+6. Switch back to **OpenIddict (AuthScape)** — your existing OpenIddict applications should reappear
+
+**Test 4 — Create a Keycloak user from AuthScape:**
+
+```bash
+curl -k -X POST \
+  -H "Authorization: Bearer YOUR_AUTHSCAPE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "username": "smoke-test",
+    "email": "smoke@example.com",
+    "firstName": "Smoke",
+    "lastName": "Test",
+    "enabled": true,
+    "emailVerified": true,
+    "initialPassword": "TempPass123!",
+    "temporaryPassword": true
+  }' \
+  https://localhost:44313/api/keycloak-admin/users
+```
+
+Should return `{ "id": "<uuid>" }`. Verify in Keycloak's admin console (**Users** tab) that `smoke-test` appears.
+
+## End-to-end smoke test (both switches ON)
+
+If you've enabled both switches, run this combined test:
+
+1. **Create a Keycloak user from AuthScape's API** (Test 4 above)
+2. **Sign in as that user via the federation button** (Test in 4.4)
+3. Confirm:
+   - The user appears in `AspNetUsers` (Keycloak claims provisioned the AppUser)
+   - The user appears in `AspNetUserLogins` with `LoginProvider = 'Keycloak'`
+   - The user can call protected AuthScape APIs with the resulting token
+
+## What changes operationally vs. before
+
+When **both switches are OFF** (today's deployment): no Keycloak code paths are exercised. AuthScape behaves exactly as it always has.
+
+When **Switch 1 is ON**:
+- The IDP makes outbound HTTPS calls to Keycloak during login flows (discovery + token exchange)
+- One extra row appears in `ThirdPartyAuthentications`
+- The login page renders one extra button
+- Federated users get one row each in `AspNetUserLogins`
+
+When **Switch 2 is ON**:
+- The API exposes additional routes under `/api/keycloak-admin/*` and `/api/auth-features`
+- Admin requests against those routes cause the API to call Keycloak server-to-server
+- Service-account access tokens are cached in API memory for ~60 seconds (refreshed automatically; no DB writes)
+- The portal renders one extra dropdown on the Identity Server page
+
+Nothing else changes. Your existing OpenIddict applications, scopes, users, tokens, claims, business APIs — all untouched.
+
+## Disabling / rolling back
+
+### Roll back federation (Switch 1)
+
+Choose one:
+
+- **Soft disable:** In the SSO Providers admin UI, toggle the Keycloak provider off. The button disappears on the next page load. Existing federated users keep working when re-enabled.
+- **Hard remove:** Delete the row in `ThirdPartyAuthentications`. Restart the IDP. Federated users with no email/password set can no longer log in (an admin would need to issue a password reset).
+
+### Roll back admin parity (Switch 2)
+
+Set `AppSettings.Keycloak.Enabled` to `false` and restart the API. The portal hides the dropdown option. The `/api/keycloak-admin/*` endpoints return 404. Keycloak itself is untouched.
+
+### Take Keycloak down entirely
+
+Both switches degrade gracefully:
+
+- **Federation:** the "Keycloak" button still renders, but clicking it returns an "external provider failed" error. Email/password login keeps working.
+- **Admin parity:** `/api/keycloak-admin/health` returns `status: 2 (Unreachable)`. The portal renders a yellow "Keycloak unavailable" banner instead of failing the page. The OpenIddict view in the dropdown keeps working.
+
+## Federation troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| No "Keycloak" button on login page | IDP wasn't restarted after saving the row | Restart `AuthScape.IDP` |
+| Button is there, but click → `Unable to unprotect the message.State` or similar | Cookie/state mismatch — usually misconfigured `Authority` URL | Verify `https://localhost:8443/realms/authscape/.well-known/openid-configuration` returns JSON |
+| Click → land on Keycloak → log in → "Invalid redirect_uri" | The redirect URI you set in Keycloak's client doesn't match | In Keycloak admin → Clients → `authscape` → Settings → **Valid redirect URIs**, ensure `https://YOUR_IDP_HOST/signin-keycloak` is listed exactly |
+| Click → Keycloak → log in → bounce back → AuthScape error "External login info not found" | Keycloak isn't returning the expected claims | Check Keycloak realm's **Client scopes** include `email` and `profile` for the `authscape` client |
+| First federated login asks for email confirmation but Keycloak already verified it | AuthScape's `ExternalLogin` page is set to require email confirmation | Either configure Keycloak to set `email_verified` claim, or adjust `ExternalLogin.cshtml.cs` to trust the upstream |
+| Login succeeds but no `AppUser` row created | `ExternalLogin` callback failed silently | Check the IDP's logs for the request immediately after the Keycloak callback |
+
+## Admin parity troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| Dropdown doesn't appear in portal | `keycloakAdminEnabled` is false in `/api/auth-features` | Verify `AppSettings.Keycloak.Enabled = true` AND all four required values (`AdminBaseUrl`, `Realm`, `AdminClientId`, `AdminClientSecret`) are set; restart the API |
+| Dropdown appears but selecting Keycloak shows banner: "Keycloak unavailable: Could not reach..." | Network / DNS / TLS issue between API and Keycloak | Check `AdminBaseUrl`. From the API host: `curl -k https://localhost:8443/realms/authscape` should return realm info |
+| Banner: "Keycloak refused the admin request (HTTP 401)" | Client credentials wrong | Re-copy secret from Keycloak admin → Clients → `authscape-admin` → Credentials |
+| Banner: "Keycloak refused the admin request (HTTP 403)" | Service-account roles missing | Keycloak admin → Clients → `authscape-admin` → **Service accounts roles** tab → ensure `realm-management/manage-users` etc. are assigned |
+| `/health` returns `status: 4 (Misconfigured)` | One or more required settings empty | Re-check all four `AppSettings.Keycloak.*` values |
+| Create user in portal succeeds but the user doesn't appear in Keycloak | Looking at the wrong realm in Keycloak admin | Top-left dropdown → switch to `authscape` realm |
+| Admin parity works but federation doesn't (or vice versa) | These are separate clients with separate secrets | They're independent. Each follows its own Step 4/5 setup. Check you're not confusing the two clients' credentials |
+
+## Common confusions
+
+- **"Which client secret goes where?"** — Each switch needs its own Keycloak client. The `authscape` (Step 4) client's secret goes in the AuthScape SSO Providers admin UI. The `authscape-admin` (Step 5) client's secret goes in `appsettings.json`. They are not interchangeable.
+- **"Why two clients?"** — Federation uses Authorization Code flow (browser redirects, requires standard flow ON). Admin parity uses Client Credentials grant (no browser, requires service accounts ON). Keycloak treats these as mutually exclusive flows on a single client by default.
+- **"Do tokens issued by Keycloak work in the AuthScape API?"** — No. AuthScape's API only validates AuthScape-issued tokens (via OpenIddict introspection). Federation produces an AuthScape token (good for the API). The Keycloak admin token is internal — it's only used by `KeycloakAdminController` to call Keycloak server-to-server.
+- **"What happens to existing users when I enable federation?"** — Nothing. Their email/password login is unchanged. Federation is offered as an additional option.
+- **"What happens if I delete a Keycloak user that federated to AuthScape?"** — Their `AppUser` row remains, but they can no longer log in via Keycloak. If they had set an email/password, they can still sign in that way.
+
+## What's next
+
+- [Authentication Providers](/docs/authentication/providers) — full provider matrix and how AuthScape stays scalable as new ones arrive
+- [OpenIddict Setup](/docs/authentication/openiddict) — primary IDP configuration reference
+- [Login & Logout](/docs/authentication/login-logout) — Razor login flow internals
+- [Claims Structure](/docs/authentication/claims) — what's in an AuthScape-issued token (federated or not)

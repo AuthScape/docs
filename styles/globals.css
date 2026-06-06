@@ -1,8 +1,8 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
 :root {
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+    "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Menlo", "Monaco", "Consolas",
+    "Liberation Mono", monospace;
 }
 
 * {
@@ -11,76 +11,57 @@
   padding: 0;
 }
 
-/* MDX content styles */
+html,
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* MDX content scroll offset for fixed header */
 .mdx-content h1,
 .mdx-content h2,
 .mdx-content h3,
 .mdx-content h4 {
-  scroll-margin-top: 80px;
+  scroll-margin-top: 88px;
 }
 
-.mdx-content h2 {
-  margin-top: 2.5rem;
-  margin-bottom: 1rem;
-  padding-bottom: 0.5rem;
+/* First heading in content should not get a giant top margin */
+.mdx-content > :first-child {
+  margin-top: 0 !important;
 }
 
-.mdx-content h3 {
-  margin-top: 2rem;
-  margin-bottom: 0.75rem;
+/* Smoother focus rings */
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
-.mdx-content p {
-  margin-bottom: 1.25rem;
+a:focus-visible,
+button:focus-visible {
+  outline-offset: 3px;
 }
 
-.mdx-content ul,
-.mdx-content ol {
-  padding-left: 1.5rem;
-  margin-bottom: 1.25rem;
-}
-
-.mdx-content li {
-  margin-bottom: 0.5rem;
-}
-
-.mdx-content table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 1.5rem 0;
-  font-size: 0.875rem;
-}
-
-.mdx-content th,
-.mdx-content td {
-  padding: 0.75rem 1rem;
-  text-align: left;
-  border-bottom: 1px solid var(--divider-color, rgba(148, 163, 184, 0.12));
-}
-
-.mdx-content th {
-  font-weight: 600;
-}
-
-.mdx-content blockquote {
-  border-left: 4px solid var(--primary-color, #60a5fa);
-  padding-left: 1rem;
-  margin: 1.5rem 0;
-  font-style: italic;
-}
-
-.mdx-content a {
-  color: #60a5fa;
-  text-decoration: none;
-}
-
-.mdx-content a:hover {
-  text-decoration: underline;
-}
-
-/* Link styling in headings */
+/* Anchor links inside headings inherit color */
+.mdx-content h1 a,
 .mdx-content h2 a,
 .mdx-content h3 a,
 .mdx-content h4 a {
   color: inherit;
+  text-decoration: none;
+  border-bottom: none;
+}
+
+.mdx-content h1 a:hover,
+.mdx-content h2 a:hover,
+.mdx-content h3 a:hover,
+.mdx-content h4 a:hover {
+  border-bottom: none;
+}
+
+/* Prevent layout shift from scrollbars */
+html {
+  scrollbar-gutter: stable;
 }
