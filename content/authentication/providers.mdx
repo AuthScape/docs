@@ -1,0 +1,259 @@
+---
+title: Authentication Providers
+description: Every authentication integration AuthScape supports — the primary IDP, federated upstream providers, and externally-managed IDPs — plus how each is configured and how to add new ones.
+---
+
+AuthScape's authentication system is built around three orthogonal roles. **Any new auth integration falls into exactly one of these roles**, which keeps the architecture predictable as the provider list grows.
+
+## The three roles
+
+### 1. Primary IDP — *issues* every AuthScape access token
+
+There is exactly **one** primary IDP per deployment. It owns the Razor login pages, the user database (`AppUser` via ASP.NET Core Identity), and the token issuance pipeline. Today this is **OpenIddict**, embedded inside `AuthScape.IDP`. It's swappable in principle (Auth0, Duende IdentityServer, Keycloak-as-primary) but doing so means replacing the login UX and is treated as a project-level architectural decision, not a runtime toggle.
+
+### 2. Federated upstream providers — users *sign in with* them
+
+Any number of these can run alongside the primary IDP. A federated upstream provider lets a user authenticate elsewhere (Google, Microsoft, an enterprise Keycloak, etc.) and AuthScape mints the access token after receiving the resulting claims. Each provider is a row in the `ThirdPartyAuthentications` table; enabling one renders a "Sign in with X" button on the login page. Adding a new federated provider is bounded work (~10 lines) and doesn't touch any existing provider.
+
+### 3. Externally-managed IDPs — *admins manage* them from AuthScape's portal
+
+Optional integrations where the AuthScape NextJS portal can CRUD users/clients/scopes in an external IDP via its admin REST API. A provider dropdown in the Identity Server admin pages picks which backend to operate on. Today **Keycloak** is the only externally-managed IDP supported; the same pattern works for Auth0, Okta, etc.
+
+These three roles are independent — you can enable role 2 without role 3, role 3 without role 2, or any combination. The primary IDP (role 1) is always present.
+
+## Cost and licensing
+
+A deliberate property of AuthScape's auth stack: **every supported provider has a free option.** No license fees, no MAU caps from AuthScape itself, no per-seat pricing.
+
+| Layer | Free option | Optional commercial tier |
+|---|---|---|
+| **Primary IDP** | OpenIddict (Apache 2.0, NuGet, $0) | OpenIddict commercial support, or replace with Duende/Auth0/Okta if needed |
+| **Federated upstream — social** | Free across the board (Google, Microsoft, Facebook, Apple, GitHub, Twitter/X, LinkedIn, Discord, etc.) — providers monetize on their side, not yours | n/a |
+| **Federated upstream — enterprise OIDC** | Keycloak (Apache 2.0, free self-hosted), generic OIDC | Red Hat build of Keycloak (RHBK), Auth0, Okta — paid SaaS / supported builds |
+| **Externally-managed IDPs (admin parity)** | Keycloak self-hosted ($0) | RHBK, Auth0, Okta — paid |
+
+A common pattern: ship the AuthScape default (OpenIddict only, no external services) and add Keycloak federation later if a customer needs enterprise SSO — still free, you just pay the operational cost of running an extra container.
+
+## Provider matrix
+
+All providers AuthScape supports today, grouped by role.
+
+### Role 1 — Primary IDP
+
+| Provider | Status | Notes |
+|---|---|---|
+| **OpenIddict** | ✅ Built-in | Embedded in `AuthScape.IDP`. Default. Free, Apache 2.0. |
+| Duende IdentityServer | ⚙️ Pluggable | Drop-in replacement at the OIDC server layer. Commercial license. |
+| Auth0 | ⚙️ Pluggable | Drop-in if you want to delegate the entire IDP to a SaaS. Commercial. |
+| Keycloak as primary | ⚙️ Pluggable | Possible but means replacing the Razor login UX. Free. |
+
+For day-to-day work, treat the primary IDP as fixed (OpenIddict). Replacing it is an architectural project, not a configuration change.
+
+### Role 2 — Federated upstream providers
+
+All configured the same way: a row in `ThirdPartyAuthentications`. The login page renders a button per enabled row. The handler is registered at startup in [`ThirdPartyAuthService`](AuthScape.Core/AuthScape.Services/ThirdPartyAuthService.cs).
+
+| Provider | Enum | Type | Notes |
+|---|---|---|---|
+| Facebook | `Facebook = 1` | Social | `Microsoft.AspNetCore.Authentication.Facebook` |
+| Microsoft | `Microsoft = 2` | Social / Enterprise | `Microsoft.AspNetCore.Authentication.MicrosoftAccount` — works for personal MS accounts and Azure AD via tenant config |
+| Google | `Google = 3` | Social | `Microsoft.AspNetCore.Authentication.Google` |
+| Apple | `Apple = 4` | Social | `AspNet.Security.OAuth.Apple` — needs Team ID, Key ID, Private Key |
+| GitHub | `Github = 5` | Social / Developer | `AspNet.Security.OAuth.GitHub` — supports GitHub Enterprise via `EnterpriseDomain` |
+| Discord | `Discord = 6` | Social | `AspNet.Security.OAuth.Discord` |
+| Spotify | `Spotify = 7` | Social | `AspNet.Security.OAuth.Spotify` |
+| Amazon | `Amazon = 8` | Social | `AspNet.Security.OAuth.Amazon` |
+| Slack | `Slack = 9` | Enterprise / SaaS | `AspNet.Security.OAuth.Slack` |
+| Custom | `Custom = 10` | — | Reserved for ad-hoc generic OAuth handlers |
+| HubSpot | `HubSpot = 11` | SaaS | `AspNet.Security.OAuth.HubSpot` |
+| Fitbit | `Fitbit = 12` | Health | `AspNet.Security.OAuth.Fitbit` |
+| Coinbase | `Coinbase = 13` | Crypto | `AspNet.Security.OAuth.Coinbase` |
+| BattleNet | `BattleNet = 14` | Gaming | `AspNet.Security.OAuth.BattleNet` — needs region |
+| Basecamp | `Basecamp = 15` | SaaS | `AspNet.Security.OAuth.Basecamp` |
+| Autodesk | `Autodesk = 16` | SaaS / CAD | `AspNet.Security.OAuth.Autodesk` |
+| Asana | `Asana = 17` | SaaS | `AspNet.Security.OAuth.Asana` |
+| Adobe IO | `AdobeIO = 18` | SaaS | `AspNet.Security.OAuth.AdobeIO` |
+| Dropbox | `Dropbox = 19` | SaaS / Storage | `AspNet.Security.OAuth.Dropbox` |
+| LinkedIn | `LinkedIn = 20` | Social / Enterprise | `AspNet.Security.OAuth.LinkedIn` |
+| Notion | `Notion = 21` | SaaS | `AspNet.Security.OAuth.Notion` |
+| Patreon | `Patreon = 22` | Payment / Creator | `AspNet.Security.OAuth.Patreon` |
+| PayPal | `Paypal = 23` | Payment | `AspNet.Security.OAuth.Paypal` |
+| WordPress | `WordPress = 24` | CMS | `AspNet.Security.OAuth.WordPress` |
+| Yammer | `Yammer = 25` | Enterprise (Microsoft) | `AspNet.Security.OAuth.Yammer` |
+| Yahoo | `Yahoo = 26` | Social | `AspNet.Security.OAuth.Yahoo` |
+| MailChimp | `MailChimp = 27` | SaaS | `AspNet.Security.OAuth.MailChimp` |
+| Twitch | `Twitch = 28` | Gaming / Streaming | `AspNet.Security.OAuth.Twitch` |
+| Twitter | `Twitter = 29` | Social | `Microsoft.AspNetCore.Authentication.Twitter` |
+| **Keycloak** | `Keycloak = 30` | Generic OIDC / Enterprise | `Microsoft.AspNetCore.Authentication.OpenIdConnect` — needs `Authority` (realm issuer URL) |
+
+This list grows by one enum value + one handler registration each time. The login UI iterates `Model.ExternalLogins` automatically, so adding a provider doesn't touch any view code.
+
+### Role 3 — Externally-managed IDPs (admin parity)
+
+| Provider | Status | Configuration | Adds |
+|---|---|---|---|
+| **Keycloak** | ✅ Built-in | `AppSettings.Keycloak` in API config | `IKeycloakAdminService`, `KeycloakAdminController`, "Keycloak" entry in the portal's provider dropdown |
+| Auth0 | 🟡 Same pattern, not yet built | Would mirror Keycloak: `AppSettings.Auth0`, `IAuth0AdminService`, etc. | ~1 week of work per provider |
+| Okta | 🟡 Same pattern, not yet built | Same as above | ~1 week per provider |
+
+## What each role buys you
+
+### Primary IDP (OpenIddict)
+
+OpenIddict is what you should reach for whenever the answer to "do I really need a separate identity service?" is "no." **And it covers more than people assume.**
+
+- **Zero ops.** It's a NuGet package inside `AuthScape.IDP`. No extra container, no extra database, no separate deployment artifact.
+- **Full control over the login experience.** Every Razor page in `IDP/Areas/Identity/Pages/Account/` is yours — branding, custom validation, multi-step onboarding.
+- **First-class ASP.NET Core Identity integration.** `UserManager<AppUser>`, `SignInManager<AppUser>`, role checks, claims principal factories — strongly typed, in-process.
+- **Tight coupling to your domain.** `AppUser` has direct foreign keys to Companies, Locations, Tickets, etc. No round-trip to an external user store on every request.
+- **Custom claims with no ceremony.** Token enrichment is just C# code in `AuthorizationController.cs`.
+- **In-process token introspection.** No network hop to validate tokens from your own API.
+- **Lower attack surface.** Fewer running services to patch and monitor.
+- **Already includes a lot — without enabling Keycloak or any other external service:**
+  - **30+ federated upstream providers** wired up and ready to enable per-row in the admin UI: Google, Microsoft, Facebook, Apple, GitHub, LinkedIn, Discord, Slack, Spotify, Amazon, HubSpot, Twitch, Twitter/X, plus 17 more (full list in role 2 above)
+  - **Passkey / WebAuthn / FIDO2** authentication via the built-in `PassKeyAuthentication.cshtml.cs` Razor page
+  - **TOTP MFA** with authenticator apps via `EnableAuthenticator.cshtml.cs`
+  - **Recovery codes** via `GenerateRecoveryCodes.cshtml.cs`
+  - **2FA via email/SMS, password reset, email confirmation** via the standard ASP.NET Identity pages already included in `Account/Manage/`
+  - **Account lockout / brute-force protection** via ASP.NET Core Identity's lockout settings
+
+**Reach for OpenIddict alone when:** the feature list above covers your needs (it covers most cases), .NET-native team, no GUI flow customization required, no SAML.
+
+### Federated upstream providers
+
+These let users authenticate via a system they already have credentials for. Benefits:
+
+- **Lower friction signup** — one click vs. typing email + password + verification.
+- **Customer-mandated SSO** — enterprise customers often require their users authenticate via a specific IdP (their Microsoft tenant, their Okta, their Keycloak realm).
+- **No password handling** — you never see the credential, reducing compliance scope.
+- **Free** — providers monetize on their side; you pay nothing per login.
+
+Adding a new federated provider is bounded: one enum entry + one handler block in `ThirdPartyAuthService` + one metadata block in `SSOProviderService`. The login UI loops over enabled providers automatically.
+
+### Externally-managed IDPs (Keycloak)
+
+This role is for when you want admin operations on an external IDP to flow through AuthScape's portal. Benefits:
+
+- **Single pane of glass** — ops staff manage Keycloak users without learning Keycloak's admin console.
+- **Unified workflows** — "create a user" can mean creating in OpenIddict, in Keycloak, or both, mediated by AuthScape's API.
+- **GUI-driven flow customization** — Keycloak's "Authentication Flows" feature lets you add MFA, conditional steps, identity brokering, all from a UI.
+- **Battle-tested MFA** — TOTP, WebAuthn, recovery codes, SMS/email OTP, all configurable per-realm.
+- **First-class identity brokering** — Keycloak federates upstream OIDC/SAML/Kerberos providers itself; you can chain "AuthScape → Keycloak → customer's Azure AD" without writing per-provider code.
+- **SAML 2.0 support.** AuthScape's OpenIddict path is OAuth/OIDC only. Keycloak speaks SAML natively.
+- **Realms and groups** for hard tenant isolation as a built-in primitive.
+- **Audit log + event listener SPI** — every login and admin action is logged, easy to forward to SIEM tools.
+- **Compliance posture** — Red Hat's commercial Keycloak builds ship with SOC2/FIPS baselines.
+
+**Reach for Keycloak admin parity when:** an enterprise customer requires it, you need SAML, you want a real-time admin console, you need policy-driven MFA without writing the UI yourself, you want to broker upstream IdPs without code per provider.
+
+## Configuration patterns
+
+### Pattern A — Federated provider (any of the 30+ in role 2)
+
+All federated providers configure identically. Steps:
+
+1. **Register an OAuth client at the provider** (Google Cloud Console, Apple Developer, Keycloak realm, etc.). Note the Client ID / Client Secret. For Keycloak and other generic OIDC providers, also note the Authority URL.
+2. **Add a row in AuthScape**: portal → `/Admin/IdentityServer/SSOProviders` → click Configure → fill the provider-specific form. Toggle "Enable this provider" ON. Save.
+3. **Restart `AuthScape.IDP`** so the handler is registered at startup.
+4. **Verify**: the login page now shows a "Sign in with X" button.
+
+The form fields shown are driven by `GetProviderMetadata()` in [`SSOProviderService`](AuthScape.Core/IDP/Services/IdentityServer/SSOProviderService.cs), so each provider asks for exactly the fields it needs (e.g., Apple needs Team ID + Key ID + Private Key; Microsoft optionally takes Tenant ID; Keycloak needs Authority URL).
+
+### Pattern B — Externally-managed IDP (Keycloak today)
+
+Configured per-deployment in the API's `appsettings.json`:
+
+```json
+{
+  "AppSettings": {
+    "Keycloak": {
+      "Enabled": true,
+      "AdminBaseUrl": "https://kc.example.com",
+      "Realm": "authscape",
+      "AdminClientId": "authscape-admin",
+      "AdminClientSecret": "<service-account secret>"
+    }
+  }
+}
+```
+
+The service-account client in Keycloak needs `realm-management` roles: `manage-users`, `manage-clients` (and optionally `manage-realm`, `view-users`, `view-clients`). Restart the API; the NextJS portal's Identity Server pages now show the "Keycloak" option in the provider dropdown.
+
+When `Enabled = false`, the Keycloak admin endpoints return 404 and the dropdown hides the option. There's no partial state.
+
+## How AuthScape stays scalable as new providers arrive
+
+The key design choice: **each provider is its own small unit of code, not part of a shared abstraction layer.**
+
+- **Federated providers** share a single registration site (`ThirdPartyAuthService`) but each provider is just a few lines that wire its specific NuGet handler. Adding the 32nd provider is the same shape of change as adding the 30th.
+- **Externally-managed IDPs** each get their own `IXyzAdminService` + `XyzAdminController` + dropdown option. They share zero code and zero DI registrations beyond their own. A bug in the Auth0 path can't break the Keycloak path.
+- **The login UI** doesn't know about specific providers — it iterates `Model.ExternalLogins` and renders whatever's configured.
+- **The admin form** doesn't know about specific providers — it iterates `Provider.RequiredFields` from metadata and renders inputs for whichever fields the provider asks for.
+- **The portal dropdown** populates from the `/api/auth-features` endpoint, so adding a new option means returning a new flag from there + a new menu entry.
+
+The result: the provider list can double without architectural changes. There's no abstraction tax, no fragile shared interface, and a new provider's blast radius is exactly the lines of code that mention it.
+
+## Adding a new provider
+
+### A new federated upstream provider (role 2)
+
+1. Add a value to `ThirdPartyAuthenticationType` in [`ThirdPartyAuthentication.cs`](AuthScape.Core/AuthScape.Models/Authentication/ThirdPartyAuthentication.cs)
+2. Add a metadata block in `GetProviderMetadata()` in [`SSOProviderService.cs`](AuthScape.Core/IDP/Services/IdentityServer/SSOProviderService.cs) — display name, icon, brand color, required fields
+3. Add a registration block in [`ThirdPartyAuthService.cs`](AuthScape.Core/AuthScape.Services/ThirdPartyAuthService.cs) — pulls from `thirdPartyAuth.ClientId`, `ClientSecret`, scopes, plus any provider-specific fields from `AdditionalSettings`
+4. If the handler needs a NuGet package, add it to [`AuthScape.Services.csproj`](AuthScape.Core/AuthScape.Services/AuthScape.Services.csproj)
+5. If the provider needs a custom field (like Keycloak's `Authority`), add it to `SSOProviderConfigDto`, the `ConfigureSSOProvider` page model, and the persistence in `SaveProviderConfigurationAsync`
+
+That's the whole change. No view template edits, no migration, no controller routing changes.
+
+### A new externally-managed IDP (role 3)
+
+1. Add a settings class to [`AppSettings.cs`](AuthScape.Core/Services.Database/AppSettings.cs) (e.g., `Auth0Settings` with `Enabled`, base URL, admin credentials)
+2. Define `IAuth0AdminService` + DTOs + exception + implementation under `AuthScape.Services/Auth0/`
+3. Add an `Auth0AdminController` mirroring the URL shape of `KeycloakAdminController`
+4. Update [`AuthFeaturesController`](AuthScape.Core/API/Controllers/AuthFeaturesController.cs) to expose an `auth0AdminEnabled` flag
+5. Register the typed `HttpClient` in `Startup.cs`
+6. Add an `<MenuItem value="auth0">Auth0</MenuItem>` to the dropdown in the NextJS portal pages
+
+Estimated effort per externally-managed IDP: ~1 week.
+
+## Decision guide
+
+| Need | Solution |
+|---|---|
+| Standard auth, simple deployment, .NET team | OpenIddict alone |
+| Customer wants "Sign in with Google/Microsoft/etc." | Add the federated provider (role 2) |
+| Customer mandates SSO via their Keycloak | Add Keycloak as a federated provider (role 2) |
+| Ops team wants to manage Keycloak from AuthScape's portal | Enable Keycloak admin parity (role 3) |
+| Both of the above | Enable both — they're independent |
+| Customer requires SAML | Federate via Keycloak (it speaks SAML upstream) |
+| Need policy-driven MFA without writing UI | Federate via Keycloak |
+| Need to broker upstream IdPs without per-provider code | Federate via Keycloak |
+| Need formal compliance certifications around the IdP | Move to Red Hat build of Keycloak (commercial) |
+| Need to fully replace OpenIddict with a SaaS | Architectural project, not a config flip |
+
+## Operational notes
+
+### Failure isolation
+
+- Each role's failures are isolated. A Keycloak outage cannot break OpenIddict admin operations or email/password login.
+- Federated providers fail closed: if Google's OAuth service is down, the "Sign in with Google" button still renders but the flow returns an error — users fall back to email/password.
+- The `KeycloakAdminController` translates Keycloak failures into typed HTTP responses (502/503/404) so the portal renders a banner instead of a 500.
+
+### Rolling back any provider
+
+- **Federated**: toggle the row off in `ThirdPartyAuthentications` (or delete it) and restart `AuthScape.IDP`. Existing federated `AppUser` records persist.
+- **Admin parity**: set the `Enabled` flag to `false` and restart the API. The portal hides that option from the dropdown.
+
+### Logging
+
+- Every Keycloak admin call logs `{ provider, operation, status, durationMs }`.
+- Federated provider failures flow through the standard ASP.NET Core authentication logging.
+- OpenIddict logs through the existing `LogService`.
+
+## What's next
+
+- [Overview](/docs/authentication/overview) — high-level intro
+- [OpenIddict Setup](/docs/authentication/openiddict) — primary IDP configuration reference
+- [Login & Logout](/docs/authentication/login-logout) — Razor login flow internals
+- [Authorization Code Flow](/docs/authentication/authorization-code) — the wire protocol
+- [Claims Structure](/docs/authentication/claims) — what's in an AuthScape-issued token

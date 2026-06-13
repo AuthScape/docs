@@ -1,0 +1,223 @@
+---
+title: Selecting & Running a Provider
+description: Pick the identity provider that issues and validates your AuthScape tokens — OpenIddict or Keycloak — with one config value, and the step-by-step setup to get each running locally.
+---
+
+AuthScape selects the identity provider that **issues and validates your access tokens** at runtime, from a single configuration value. You don't edit code or swap NuGet packages to switch — you change `Authentication:Provider` and restart.
+
+- **OpenIddict** (default) — AuthScape mints its own tokens. The OpenIddict server runs inside `AuthScape.IDP`.
+- **Keycloak** — Keycloak mints the tokens; AuthScape's APIs validate the incoming bearer tokens.
+
+> **Not the same as the "Sign in with Keycloak" button.** This page is about the provider that *issues/validates your API tokens*. If you want OpenIddict to keep issuing tokens and add Keycloak only as an extra login option (or to manage Keycloak from the portal), see [Keycloak Setup](/docs/authentication/keycloak) (federation & admin parity) instead. The two are independent.
+
+## How selection works
+
+Everything is driven by the `Authentication` section in the **API host's** `appsettings.json`:
+
+```jsonc
+"Authentication": {
+  "Provider": "OpenIddict",        // ← "OpenIddict" | "Keycloak" — the only line you change
+  "AutoProvisionUsers": true,
+  "OpenIddict": { /* ...settings... */ },
+  "Keycloak":   { /* ...settings... */ }
+}
+```
+
+At startup, `AddConfiguredAuthScapeIdentity(Configuration)` reads `Provider` and dispatches to the matching adapter — so `Startup.cs` is a single line:
+
+```csharp
+services.AddConfiguredAuthScapeIdentity(Configuration);
+```
+
+Only the section matching `Provider` is read; the other provider's settings sit harmlessly alongside. You can also override it without touching files via the environment variable `Authentication__Provider=Keycloak`, or per environment in `appsettings.{Environment}.json`.
+
+### What's included follows your choice
+
+The provider you pick determines which tables, services, and endpoints exist — not just at runtime, but in the schema itself. The schema is built from the live EF model on first run (all database engines), so a fresh install reflects your selection automatically; see [Switching providers](#switching-providers) for the caveat.
+
+**On the OpenIddict path** you get the token-issuer tables (`OpenIddictApplications`, `OpenIddictAuthorizations`, `OpenIddictScopes`, `OpenIddictTokens`) plus the OpenIddict-coupled federation features:
+
+| Feature | What it adds | Why it's OpenIddict-only |
+|---|---|---|
+| **LDAP** | `LdapConfigurations` table, `ILdapAuthService`, `api/auth/ldap` controller | Exchanges LDAP credentials for tokens via OpenIddict's `/connect/token`. Under Keycloak, configure LDAP user federation in Keycloak instead. |
+| **SAML** | `SamlConfigurations` table, `ISamlService` + metadata refresh, `api/saml` controller | AuthScape acts as a SAML SP and exchanges via `/connect/token`. Under Keycloak, use Keycloak's native SAML brokering instead. |
+| **SCIM** | `ScimConfigurations` table, `IScimService`, `scim/v2/*` controllers, `ScimAccess` policy | Authenticates with OpenIddict `client_credentials`. Not in Keycloak core; needs a Keycloak SCIM extension if required. |
+
+**On the Keycloak path** all of the above are excluded entirely — the EF model omits the tables (so they're never created), the services aren't registered, and the controllers are removed from MVC discovery (they won't appear in routing or Swagger). Keycloak owns LDAP federation and SAML brokering natively, so these AuthScape features are redundant there.
+
+---
+
+## Option A — OpenIddict (default)
+
+AuthScape ships configured for OpenIddict. It mints tokens, hosts the Razor login pages, and stores users locally.
+
+### 1. Configure
+
+In the API's `appsettings.json`:
+
+```jsonc
+"Authentication": {
+  "Provider": "OpenIddict",
+  "AutoProvisionUsers": true,
+  "OpenIddict": {
+    "AccessTokenLifetime": "01:00:00",
+    "AllowRefreshTokens": true,
+    "AllowClientCredentials": true,
+    "UseIntrospection": true,
+    "Issuer": "https://localhost:44303/",
+    "Audience": "resource_server_1",
+    "IntrospectionClientId": "resource_server_1",
+    "IntrospectionClientSecret": "your-dev-secret"
+  }
+}
+```
+
+> `UseIntrospection: true` makes the API validate tokens by calling the IDP's `/connect/introspect` endpoint. Set this on the **API** host; leave it `false` on the IDP host (which validates locally). See [OpenIddict Setup](/docs/authentication/openiddict) for the full server configuration reference.
+
+### 2. Certificates
+
+- **Development:** nothing to do — `AuthScape.IDP` adds dev signing/encryption certificates automatically.
+- **Production:** provide X.509 certificate thumbprints (Windows cert store) or base64 env vars (Linux). See [Certificates](/docs/production/certificates).
+
+### 3. Run it
+
+Two hosts are involved: the issuer and the API.
+
+```bash
+# 1. The token issuer (OpenIddict server + Razor login UI)
+dotnet run --project AuthScape.Core/AuthScape.IDP
+
+# 2. The API that validates tokens (in another terminal)
+dotnet run --project AuthScape.Core/API
+```
+
+On first run the schema is created from the model, including the OpenIddict tables. Client applications (e.g. `resource_server_1`) are managed through the Identity Server admin pages / seeding — see [Identity Server module](/docs/modules/identity-server).
+
+### 4. Verify
+
+The discovery document should be live on the IDP:
+
+```bash
+curl -k https://localhost:44303/.well-known/openid-configuration
+```
+
+You should get a JSON document listing the `token_endpoint`, `introspection_endpoint`, supported scopes, and grant types.
+
+---
+
+## Option B — Keycloak
+
+Keycloak issues the tokens; AuthScape's API validates them (locally via JWKS, or through Keycloak's introspection endpoint). Users authenticate against Keycloak directly.
+
+### Step 1 — Install & run Keycloak
+
+A ready-to-run local setup ships in the repo at `AuthScape.Core/keycloak/`. It starts Keycloak in dev mode and **auto-imports** a realm, a confidential API client, and a test user — no manual admin-console clicking.
+
+```bash
+cd AuthScape.Core/keycloak
+docker compose up -d
+```
+
+First boot takes ~30–60s while it imports the realm. Then:
+
+- **Admin console:** http://localhost:8080 — log in with `admin` / `admin`, switch the realm dropdown (top-left) from `master` to **`authscape`**.
+- **Realm discovery:** http://localhost:8080/realms/authscape/.well-known/openid-configuration should return JSON.
+
+The import (`realm-authscape.json`) creates:
+
+| Object | Value |
+|---|---|
+| Realm | `authscape` |
+| API client | `authscape-api` (confidential; secret `authscape-api-dev-secret`; service accounts + direct-access grants enabled) |
+| Audience mapper | adds `authscape-api` to the token's `aud` claim (so .NET validation accepts it — the #1 gotcha) |
+| Test user | `testuser` / `Password123!` |
+
+> **Dev only.** `start-dev` uses an embedded database and the secret/credentials above are throwaway values. For production, run Keycloak with a real database and TLS per [Keycloak's production guide](https://www.keycloak.org/server/configuration), and keep the client secret out of source control.
+
+Useful container commands:
+
+```bash
+docker compose stop          # stop, keep data
+docker compose start         # bring it back (data persists)
+docker compose down -v       # wipe everything and re-import on next up
+docker logs -f authscape-keycloak
+```
+
+### Step 2 — Point AuthScape at Keycloak
+
+The `Keycloak` block in the API's `appsettings.json` is pre-wired to match the local container:
+
+```jsonc
+"Keycloak": {
+  "Authority": "http://localhost:8080/realms/authscape",
+  "ClientId": "authscape-api",
+  "RequireHttpsMetadata": false,            // dev Keycloak serves plain HTTP
+  "UseIntrospection": false,                // false = validate JWT locally via JWKS
+  "IntrospectionClientId": "authscape-api",
+  "IntrospectionClientSecret": "authscape-api-dev-secret"
+}
+```
+
+- `UseIntrospection: false` → the API validates the JWT signature locally via Keycloak's JWKS (fast, no per-request round-trip).
+- `UseIntrospection: true` → the API calls Keycloak's introspection endpoint on every protected request (immediately honors revoked tokens, at one HTTP call per request).
+
+### Step 3 — Switch the provider and restart
+
+```jsonc
+"Authentication": { "Provider": "Keycloak", ... }
+```
+
+Restart the API so it picks up the new provider:
+
+```bash
+dotnet run --project AuthScape.Core/API
+```
+
+### Step 4 — Verify the round-trip
+
+Get a token as the test user, then call a protected endpoint:
+
+```powershell
+$tok = (Invoke-RestMethod -Method Post `
+  -Uri "http://localhost:8080/realms/authscape/protocol/openid-connect/token" -Body @{
+    grant_type    = "password"
+    client_id     = "authscape-api"
+    client_secret = "authscape-api-dev-secret"
+    username      = "testuser"
+    password      = "Password123!"
+    scope         = "openid"
+  }).access_token
+
+Invoke-RestMethod -Uri "https://localhost:44313/api/<a-protected-route>" `
+  -Headers @{ Authorization = "Bearer $tok" }
+```
+
+A `200` means the Keycloak path validated a real Keycloak-issued token. A `401` usually means an audience or issuer mismatch — confirm the token's `aud` contains `authscape-api` (the imported realm's audience mapper handles this) and that `Authority` exactly matches the token's `iss`.
+
+To exercise the introspection branch instead, set `"UseIntrospection": true`, restart, and re-run — the same token should still validate.
+
+---
+
+## Switching providers
+
+- **Fresh install:** set `Provider` before first run. The schema is created from the model, so you get exactly the tables that provider needs (OpenIddict tables only in OpenIddict mode).
+- **Existing database:** switching the value is safe at the auth layer — user provisioning keys on `(ExternalProvider, ExternalSub)` with an email fallback, so identities from each provider coexist. But the *schema* is created once; flipping from Keycloak to OpenIddict on a database that was created in Keycloak mode won't retroactively add the OpenIddict tables. For a clean switch on an existing dev database, recreate it so the schema matches the new provider.
+
+## What changes between providers
+
+| | OpenIddict | Keycloak |
+|---|---|---|
+| Who issues tokens | AuthScape (`AuthScape.IDP`) | Keycloak |
+| Where users log in | AuthScape Razor login pages | Keycloak's login UI |
+| How the API validates | Local introspection against the IDP | JWKS (local JWT) or Keycloak introspection |
+| OpenIddict DB tables | Created | Not created |
+| LDAP / SAML / SCIM (tables + endpoints) | Available | Excluded (handle LDAP/SAML in Keycloak) |
+| External dependency | None (self-contained) | A running Keycloak instance |
+
+## Related pages
+
+- [OpenIddict Setup](/docs/authentication/openiddict) — full OpenIddict server configuration reference
+- [Keycloak Setup](/docs/authentication/keycloak) — Keycloak as a federated login button / admin-managed provider (different from this page)
+- [Authentication Providers](/docs/authentication/providers) — the provider role model
+- [Configuration: appsettings.json](/docs/configuration/appsettings) — config sources and precedence
+- [Database Overview](/docs/database/overview) — how the schema is created per database engine

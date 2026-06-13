@@ -2,15 +2,18 @@
 title: Authentication Overview
 description: OpenIddict-based authentication system with OAuth2 and OpenID Connect support.
 ---
-AuthScape uses **OpenIddict** for authentication, providing a complete OAuth2 and OpenID Connect implementation. This enables secure authentication flows for web applications, SPAs, and server-to-server communication.
+AuthScape uses **OpenIddict** as its primary authentication system, providing a complete OAuth2 and OpenID Connect implementation. This enables secure authentication flows for web applications, SPAs, and server-to-server communication.
+
+AuthScape supports a wide range of authentication providers — embedded (OpenIddict), federated upstream (Google, Microsoft, GitHub, Keycloak, and ~25 more), and externally-managed (Keycloak admin parity). All have free options. See [Authentication Providers](/docs/authentication/providers) for the full matrix, configuration patterns, and how to add new ones.
 
 ## Key Features
 
 - **OAuth2 Flows** - Authorization Code, Client Credentials, Refresh Tokens
 - **PKCE Support** - Proof Key for Code Exchange for SPAs
 - **Rich Claims** - User, company, location, roles, and permissions
-- **Third-Party Login** - Google, Facebook, Microsoft, GitHub
+- **Third-Party Login** - Google, Facebook, Microsoft, GitHub, Keycloak
 - **Multi-Tenant** - Built-in company and location support
+- **Optional Keycloak integration** - Federation and admin parity, both opt-in via configuration
 
 ## Authentication Endpoints
 
